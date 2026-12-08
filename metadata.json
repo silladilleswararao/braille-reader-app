@@ -1,0 +1,6 @@
+{
+  "name": "Sparsha",
+  "description": "Voice-first, mobile-first Braille reader PWA for blind and low-vision users with camera OCR, 6-dot Braille conversion, and ESP32 Bluetooth output.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

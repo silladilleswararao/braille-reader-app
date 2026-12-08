@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Sparsha Braille Emblem">
+  <rect width="512" height="512" rx="112" fill="#0E1116" />
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#F5C542" stroke-width="12" stroke-opacity="0.35" />
+  <!-- Tactile 6-dot Braille cell for letter 'S' (dots 2, 3, 4 raised in gold; dots 1, 5, 6 recessed) -->
+  <!-- Dot 1 (top-left, recessed) -->
+  <circle cx="192" cy="144" r="36" fill="none" stroke="#F5C542" stroke-width="10" stroke-opacity="0.35" />
+  <!-- Dot 2 (mid-left, raised) -->
+  <circle cx="192" cy="256" r="42" fill="#F5C542" />
+  <!-- Dot 3 (bottom-left, raised) -->
+  <circle cx="192" cy="368" r="42" fill="#F5C542" />
+  <!-- Dot 4 (top-right, raised) -->
+  <circle cx="320" cy="144" r="42" fill="#F5C542" />
+  <!-- Dot 5 (mid-right, recessed) -->
+  <circle cx="320" cy="256" r="36" fill="none" stroke="#F5C542" stroke-width="10" stroke-opacity="0.35" />
+  <!-- Dot 6 (bottom-right, recessed) -->
+  <circle cx="320" cy="368" r="36" fill="none" stroke="#F5C542" stroke-width="10" stroke-opacity="0.35" />
+</svg>
