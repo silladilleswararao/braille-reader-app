@@ -4,6 +4,7 @@ import {
   Download,
   Globe,
   RefreshCw,
+  Sliders,
   Smartphone,
   Vibrate,
   Volume2,
@@ -21,6 +22,7 @@ interface SettingsScreenProps {
   checkingUpdate: boolean;
   updateStatus: 'idle' | 'up-to-date' | 'update-ready';
   onOpenLanguageScreen: () => void;
+  onOpenCalibration: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>, announcement?: string) => void;
   onInstallApp: () => void;
   onCheckUpdates: () => void;
@@ -34,6 +36,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   checkingUpdate,
   updateStatus,
   onOpenLanguageScreen,
+  onOpenCalibration,
   onUpdateSettings,
   onInstallApp,
   onCheckUpdates,
@@ -89,6 +92,35 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 {currentLangConfig.name !== currentLangConfig.englishName
                   ? ` · ${currentLangConfig.englishName}`
                   : ''}
+              </span>
+            </span>
+          </span>
+          <ChevronRight className="h-6 w-6 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+        </button>
+      </section>
+
+      {/* Single-Cell Device Calibration */}
+      <section
+        aria-label={t('calibrateTitle')}
+        className="rounded-2xl border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3"
+      >
+        <h2 className="text-lg font-bold text-[var(--text-primary)]">
+          {t('calibrateTitle')}
+        </h2>
+
+        <button
+          type="button"
+          onClick={onOpenCalibration}
+          className="flex min-h-[72px] w-full items-center justify-between gap-4 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-5 py-4 text-left transition-colors hover:bg-[var(--bg-surface-hover)]"
+        >
+          <span className="flex items-center gap-4 min-w-0">
+            <Sliders className="h-7 w-7 shrink-0 text-[var(--accent-bg)]" aria-hidden="true" />
+            <span className="min-w-0">
+              <span className="block text-xl font-extrabold text-[var(--text-primary)]">
+                {t('calibrateBtn')}
+              </span>
+              <span className="block text-sm text-[var(--text-secondary)]">
+                {t('testDotsHeading')}
               </span>
             </span>
           </span>

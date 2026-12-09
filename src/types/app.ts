@@ -1,12 +1,14 @@
 import {DEFAULT_LANGUAGE_CODE, type LanguageCode} from '../config/languages';
+import {BLE_PROTOCOL, type PlaybackMode} from '../config/protocol';
 
-export type {LanguageCode};
+export type {LanguageCode, PlaybackMode};
 
 export type ScreenId =
   | 'home'
   | 'scan'
   | 'type'
   | 'braille'
+  | 'calibrate'
   | 'history'
   | 'settings'
   | 'language';
@@ -17,7 +19,21 @@ export type TextSizeId = 'normal' | 'large' | 'xlarge';
 
 export type BleStatus = 'disconnected' | 'connecting' | 'connected' | 'unsupported';
 
-export type StepUnit = 'cell' | 'word';
+export interface DotAngleConfig {
+  up: number;
+  down: number;
+}
+
+export type CalibrationAngles = Record<1 | 2 | 3 | 4 | 5 | 6, DotAngleConfig>;
+
+export const DEFAULT_CALIBRATION_ANGLES: CalibrationAngles = {
+  1: {up: 90, down: 15},
+  2: {up: 90, down: 15},
+  3: {up: 90, down: 15},
+  4: {up: 90, down: 15},
+  5: {up: 90, down: 15},
+  6: {up: 90, down: 15},
+};
 
 export interface AppSettings {
   language: LanguageCode;
@@ -28,7 +44,10 @@ export interface AppSettings {
   textSize: TextSizeId;
   theme: ThemeId;
   vibrationEnabled: boolean;
-  playbackSpeed: number; // cells per second (0.3 to 3.0)
+  /** Milliseconds per Braille character on the single-cell ESP32 (300..3000) */
+  charSpeedMs: number;
+  /** Auto (device advances automatically) or Manual (step via NEXT/PREV) */
+  playbackMode: PlaybackMode;
   playbackSpeakAloud: boolean;
   ocrAutoDetect: boolean;
 }
@@ -42,7 +61,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   textSize: 'normal',
   theme: 'calm',
   vibrationEnabled: true,
-  playbackSpeed: 1.0,
+  charSpeedMs: BLE_PROTOCOL.DEFAULT_SPEED_MS,
+  playbackMode: 'auto',
   playbackSpeakAloud: true,
   ocrAutoDetect: true,
 };
@@ -56,7 +76,7 @@ export interface BrailleCell {
   unicode: string;
   /** Raised state for dots [1, 2, 3, 4, 5, 6] */
   dots: [boolean, boolean, boolean, boolean, boolean, boolean];
-  /** Human-readable label for the cell (e.g., "a", "Number sign", "5", "Space") */
+  /** Human-readable label for the cell (e.g., "a", "Capital sign", "Number sign", "5", "Space") */
   label: string;
   /** Original character from source text */
   sourceChar: string;
@@ -64,7 +84,7 @@ export interface BrailleCell {
   wordIndex: number;
   /** Word text this cell belongs to */
   wordText: string;
-  /** Whether this cell is a prefix indicator like number sign */
+  /** Whether this cell is a prefix indicator like capital sign or number sign */
   isIndicator?: boolean;
 }
 
@@ -96,6 +116,14 @@ export type VoiceCommandType =
   | 'PREVIOUS'
   | 'FASTER'
   | 'SLOWER'
+  | 'AUTO_MODE'
+  | 'MANUAL_MODE'
+  | 'CALIBRATE'
+  | 'DEMO'
+  | 'DEMO_AZ'
+  | 'TEST_DOT'
+  | 'RAISE_ALL'
+  | 'LOWER_ALL'
   | 'SETTINGS'
   | 'OPEN_LANGUAGE'
   | 'CHANGE_LANGUAGE'
@@ -119,5 +147,6 @@ export interface ParsedVoiceCommand {
   type: VoiceCommandType;
   raw: string;
   itemNumber?: number;
+  dotNumber?: 1 | 2 | 3 | 4 | 5 | 6;
   languageCode?: string;
 }

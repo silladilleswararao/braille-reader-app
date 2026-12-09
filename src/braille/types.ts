@@ -52,11 +52,18 @@ export function describeActiveDots(byte: number): string {
   dots.forEach((isRaised, idx) => {
     if (isRaised) raised.push(idx + 1);
   });
-  if (raised.length === 0) return 'No dots (space)';
+  if (raised.length === 0) return 'No dots (blank space)';
   return `Dots ${raised.join(', ')}`;
 }
 
-export const NUMBER_SIGN_BYTE = dotsToByte([3, 4, 5, 6]); // ⠼ 0x3C
+/** Capital indicator: dot 6 (⠠, 0x20) — emitted as a separate cell before uppercase letters */
+export const CAPITAL_SIGN_BYTE = dotsToByte([6]);
+
+/** Number indicator: dots 3,4,5,6 (⠼, 0x3C) — emitted as a separate cell before digit sequences */
+export const NUMBER_SIGN_BYTE = dotsToByte([3, 4, 5, 6]);
+
+/** Blank cell: all 6 pins down (⠀, 0x00) */
+export const SPACE_BYTE = 0x00;
 
 export const BASE_LATIN_LETTERS: Record<string, number> = {
   a: dotsToByte([1]),
@@ -143,6 +150,12 @@ export function createCell(
   };
 }
 
+export function isUppercaseLetter(ch: string): boolean {
+  const lower = ch.toLowerCase();
+  const upper = ch.toUpperCase();
+  return ch === upper && ch !== lower;
+}
+
 export function buildLatinTableConverter(
   extraLetters: Record<string, number>,
   extraPunctuation: Record<string, {byte: number; label: string}> = {},
@@ -171,6 +184,9 @@ export function buildLatinTableConverter(
           cells.push(createCell(cells.length, BASE_DIGITS[lower], ch, ch, wordIndex, word));
         } else if (lower in letters) {
           inNumberMode = false;
+          if (isUppercaseLetter(ch)) {
+            cells.push(createCell(cells.length, CAPITAL_SIGN_BYTE, 'Capital sign', 'CAP', wordIndex, word, true));
+          }
           cells.push(createCell(cells.length, letters[lower], ch, ch, wordIndex, word));
         } else if (ch in punctuation) {
           if (ch !== '.' && ch !== ',') {
@@ -184,6 +200,9 @@ export function buildLatinTableConverter(
           for (const fch of folded) {
             if (fch in BASE_LATIN_LETTERS) {
               inNumberMode = false;
+              if (isUppercaseLetter(ch)) {
+                cells.push(createCell(cells.length, CAPITAL_SIGN_BYTE, 'Capital sign', 'CAP', wordIndex, word, true));
+              }
               cells.push(createCell(cells.length, BASE_LATIN_LETTERS[fch], ch, ch, wordIndex, word));
             }
           }
@@ -191,7 +210,7 @@ export function buildLatinTableConverter(
       }
 
       if (wordIndex < words.length - 1) {
-        cells.push(createCell(cells.length, 0x00, 'Space', ' ', wordIndex, ' '));
+        cells.push(createCell(cells.length, SPACE_BYTE, 'Space', ' ', wordIndex, ' '));
       }
     });
 

@@ -13,8 +13,8 @@
   - `src/braille/spanish.ts` — Spanish 6-dot Braille (ONCE)
   - `src/braille/french.ts` — French 6-dot Braille (CBFU)
   - Shared interface `textToCells(text, languageCode)` returns an array of 1-byte cells (`bits 0–5 = dots 1–6`). Missing tables gracefully fall back to English with a spoken notice.
-- **ESP32 Web Bluetooth (`src/config/ble.config.ts`)**: Language-agnostic byte transmission via Nordic UART Service (`6E400001-B5A3-F393-E0A9-E50E24DCCA9E`) and write characteristic (`6E400002-B5A3-F393-E0A9-E50E24DCCA9E`), chunked to `<= 20 bytes`, with auto-reconnect and spoken disconnect notices.
-- **Cell & Word Playback, Accessibility & Offline History**: Play, Pause, Repeat, Next/Previous cell or word, speed slider, high-contrast themes (`Calm Dark`, `Black & Yellow`, `White & Blue`), scalable typography, `>= 64px` touch targets, TalkBack/VoiceOver support, haptic vibration, and last-20 history (local + optional Supabase sync).
+- **Single-Cell ESP32 Web Bluetooth (`src/config/protocol.ts`)**: Connects by Nordic UART Service (`6E400001-B5A3-F393-E0A9-E50E24DCCA9E`) and device name prefix `"Sparsha"`. Sends `CLEAR_BUFFER`, chunked `APPEND_CELLS`, speed/mode settings, and `PLAY` so the ESP32 drives playback autonomously while streaming `0x80` status (`Character X of Y`) and `0x81` hardware button presses (`NEXT`, `PAUSE`, `SPEED`) back to the app.
+- **Playback, Calibration, Demo Mode & Accessibility**: Huge Play/Pause, Next, Previous, Repeat, Stop & Reset controls, `300 ms–3000 ms` per-character speed slider, Auto/Manual mode switch, single-cell dot Calibration screen (individual dot test, raise/lower all, servo up/down angles per dot), built-in Sample Text & A–Z Demo modes, high-contrast themes (`Calm Dark`, `Black & Yellow`, `White & Blue`), `>= 64px` touch targets, TalkBack/VoiceOver support, haptic vibration, and last-20 history.
 
 ## Local Setup
 
@@ -83,9 +83,16 @@ Sparsha uses `vite-plugin-pwa` with `registerType: "autoUpdate"`, `skipWaiting: 
 3. On next launch, Sparsha activates the update and announces by voice: **"App updated to the latest version."**
 4. Users can also check immediately via **Settings → Check for updates**.
 
-## ESP32 BLE Byte Format
+## Single-Cell ESP32 BLE Protocol (`src/config/protocol.ts`)
 
-Each Braille cell is sent as a single byte (`uint8_t`), identical for all languages:
+- **Service UUID**: `6E400001-B5A3-F393-E0A9-E50E24DCCA9E` (Nordic UART)
+- **Write Characteristic**: `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` (max 20 bytes/write)
+- **Notify Characteristic**: `6E400003-B5A3-F393-E0A9-E50E24DCCA9E`
+- **Scan Filters**: Service UUID + Name prefix `"Sparsha"`
+
+### Cell Byte Format (`0–63`)
+
+Capital sign (`0x20`, dot 6) and Number sign (`0x3C`, dots 3-4-5-6) are emitted as separate cells; spaces are emitted as blank cells (`0x00`).
 
 | Bit | Mask | Braille Dot |
 | --- | ---- | ----------- |
@@ -95,3 +102,28 @@ Each Braille cell is sent as a single byte (`uint8_t`), identical for all langua
 | Bit 3 | `0x08` | Dot 4 (top-right) |
 | Bit 4 | `0x10` | Dot 5 (mid-right) |
 | Bit 5 | `0x20` | Dot 6 (bottom-right) |
+
+### Commands (App → ESP32)
+
+| Opcode | Command | Payload |
+| ------ | ------- | ------- |
+| `0x10` | `CLEAR_BUFFER` | none |
+| `0x11` | `APPEND_CELLS` | up to 18 cell bytes |
+| `0x20` | `PLAY` | none |
+| `0x21` | `PAUSE` | none |
+| `0x22` | `NEXT` | none |
+| `0x23` | `PREV` | none |
+| `0x24` | `REPEAT_CURRENT` | none |
+| `0x25` | `STOP_AND_RESET` | none (all pins down) |
+| `0x30` | `SET_SPEED` | 2 bytes big-endian (`300–3000 ms`) |
+| `0x31` | `SET_MODE` | 1 byte (`0 = auto`, `1 = manual`) |
+| `0x40` | `TEST_DOT` | 1 byte dot number (`1–6`) |
+| `0x41` | `SHOW_CELL` | 1 cell byte (`0–63`) |
+| `0x42` | `SET_ANGLES` | 3 bytes: `dot (1–6)`, `upAngle`, `downAngle` |
+
+### Notifications (ESP32 → App)
+
+| Opcode | Event | Payload |
+| ------ | ----- | ------- |
+| `0x80` | `STATUS` | `state (0 idle, 1 playing, 2 paused)` + `currentIndex (2B BE)` + `total (2B BE)` |
+| `0x81` | `BUTTON` | `button (1 NEXT, 2 PAUSE, 3 SPEED)` |

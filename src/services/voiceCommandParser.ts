@@ -30,35 +30,39 @@ const NUMBER_WORDS: Record<string, number> = {
   'चार': 4,
   'पाँच': 5,
   'पांच': 5,
+  'छह': 6,
   // Telugu
   'ఒకటి': 1,
   'రెండు': 2,
   'మూడు': 3,
   'నాలుగు': 4,
   'ఐదు': 5,
+  'ఆరు': 6,
   // Spanish
   uno: 1,
   dos: 2,
   tres: 3,
   cuatro: 4,
   cinco: 5,
+  seis: 6,
   // French
   un: 1,
   deux: 2,
   trois: 3,
   quatre: 4,
   cinq: 5,
+  six_fr: 6,
 };
 
-function extractItemNumber(text: string): number | undefined {
+function extractNumber(text: string, max: number): number | undefined {
   const digitMatch = text.match(/\b(\d{1,2})\b/);
   if (digitMatch) {
     const n = parseInt(digitMatch[1], 10);
-    if (n >= 1 && n <= 20) return n;
+    if (n >= 1 && n <= max) return n;
   }
   const tokens = text.split(/\s+/);
   for (const token of tokens) {
-    if (token in NUMBER_WORDS) {
+    if (token in NUMBER_WORDS && NUMBER_WORDS[token] <= max) {
       return NUMBER_WORDS[token];
     }
   }
@@ -80,7 +84,6 @@ function getCombinedPhrases(key: string, currentLang: string): string[] {
     currentLang === DEFAULT_LANGUAGE_CODE
       ? []
       : (getCommandBundle(DEFAULT_LANGUAGE_CODE)[key] ?? []);
-  // Deduplicate while keeping longer phrases first so "stop dictation" matches before "stop"
   return Array.from(new Set([...active, ...english]))
     .map((p) => p.toLowerCase().trim())
     .filter(Boolean)
@@ -90,7 +93,6 @@ function getCombinedPhrases(key: string, currentLang: string): string[] {
 function matchesAnyPhrase(normalized: string, phrases: string[]): boolean {
   for (const phrase of phrases) {
     if (!phrase) continue;
-    // Exact or word-boundary match for ASCII phrases, substring match for non-Latin scripts
     if (/^[a-z0-9\s]+$/.test(phrase)) {
       const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const regex = new RegExp(`(^|\\s)${escaped}(\\s|$)`, 'i');
@@ -102,9 +104,6 @@ function matchesAnyPhrase(normalized: string, phrases: string[]): boolean {
   return false;
 }
 
-/**
- * Checks if the transcript mentions any registered language from src/config/languages.ts.
- */
 function matchLanguageTarget(normalized: string): string | null {
   for (const lang of LANGUAGES) {
     const candidates = [
@@ -136,7 +135,7 @@ export function parseVoiceCommand(
 
   if (!normalized) return {type: 'UNKNOWN', raw};
 
-  // 1. Detect explicit or direct language switching anywhere ("Change language to Hindi", "Hindi", "Telugu", etc.)
+  // 1. Language switch ("Change language to Hindi", "English", etc.)
   const detectedLang = matchLanguageTarget(normalized);
   if (detectedLang) {
     const changePrefixes = getCombinedPhrases('changeLanguagePrefix', currentLang);
@@ -146,7 +145,7 @@ export function parseVoiceCommand(
     }
   }
 
-  // 2. Stop dictation must be checked before generic "stop"
+  // 2. Dictation start/stop
   if (matchesAnyPhrase(normalized, getCombinedPhrases('stopDictation', currentLang))) {
     return {type: 'STOP_DICTATION', raw};
   }
@@ -154,8 +153,21 @@ export function parseVoiceCommand(
     return {type: 'START_DICTATION', raw};
   }
 
-  // 3. History item number ("Read item 2", "आइटम 2 पढ़ें", etc.)
-  const itemNumber = extractItemNumber(normalized);
+  // 3. Test dot 1..6 ("Test dot 3", "dot 5")
+  const dotNumber = extractNumber(normalized, 6);
+  if (
+    dotNumber !== undefined &&
+    matchesAnyPhrase(normalized, getCombinedPhrases('testDot', currentLang))
+  ) {
+    return {
+      type: 'TEST_DOT',
+      raw,
+      dotNumber: dotNumber as 1 | 2 | 3 | 4 | 5 | 6,
+    };
+  }
+
+  // 4. History item number ("Read item 2")
+  const itemNumber = extractNumber(normalized, 20);
   if (
     itemNumber !== undefined &&
     matchesAnyPhrase(normalized, getCombinedPhrases('readItem', currentLang))
@@ -163,9 +175,16 @@ export function parseVoiceCommand(
     return {type: 'READ_HISTORY_ITEM', raw, itemNumber};
   }
 
-  // 4. Ordered command checks (most specific first)
+  // 5. Ordered command checks (most specific first)
   const orderedRules: Array<[string, VoiceCommandType]> = [
     ['openLanguage', 'OPEN_LANGUAGE'],
+    ['autoMode', 'AUTO_MODE'],
+    ['manualMode', 'MANUAL_MODE'],
+    ['calibrate', 'CALIBRATE'],
+    ['demoAZ', 'DEMO_AZ'],
+    ['demo', 'DEMO'],
+    ['raiseAll', 'RAISE_ALL'],
+    ['lowerAll', 'LOWER_ALL'],
     ['highContrastOff', 'HIGH_CONTRAST_OFF'],
     ['highContrastOn', 'HIGH_CONTRAST_ON'],
     ['increaseText', 'INCREASE_TEXT'],

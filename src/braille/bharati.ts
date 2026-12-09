@@ -3,9 +3,12 @@ import {
   BASE_DIGITS,
   BASE_LATIN_LETTERS,
   BASE_PUNCTUATION,
+  CAPITAL_SIGN_BYTE,
   createCell,
   dotsToByte,
+  isUppercaseLetter,
   NUMBER_SIGN_BYTE,
+  SPACE_BYTE,
   type BrailleTable,
 } from './types';
 
@@ -162,6 +165,9 @@ export const bharatiBrailleTable: BrailleTable = {
           cells.push(createCell(cells.length, BASE_DIGITS[lower], ch, ch, wordIndex, word));
         } else if (lower in BASE_LATIN_LETTERS) {
           inNumberMode = false;
+          if (isUppercaseLetter(ch)) {
+            cells.push(createCell(cells.length, CAPITAL_SIGN_BYTE, 'Capital sign', 'CAP', wordIndex, word, true));
+          }
           cells.push(createCell(cells.length, BASE_LATIN_LETTERS[lower], ch, ch, wordIndex, word));
         } else if (ch in BASE_PUNCTUATION) {
           if (ch !== '.' && ch !== ',') {
@@ -173,7 +179,7 @@ export const bharatiBrailleTable: BrailleTable = {
       }
 
       if (wordIndex < words.length - 1) {
-        cells.push(createCell(cells.length, 0x00, 'Space', ' ', wordIndex, ' '));
+        cells.push(createCell(cells.length, SPACE_BYTE, 'Space', ' ', wordIndex, ' '));
       }
     });
 

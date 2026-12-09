@@ -12,20 +12,27 @@ import {useTranslation} from 'react-i18next';
 import {
   cellsToByteArray,
   convertTextToBraille,
-  findWordBoundaryIndex,
 } from './braille/brailleEngine';
 import {PermissionDialog} from './components/PermissionDialog';
 import {VoiceControlBar} from './components/VoiceControlBar';
 import {APP_CONFIG} from './config/app.config';
+import {DEMO_AZ_SEQUENCE, DEMO_SAMPLE_TEXT} from './config/demo.config';
 import {
   DEFAULT_LANGUAGE_CODE,
   getLanguageConfig,
   normalizeLanguageCode,
 } from './config/languages';
+import {
+  BLE_PROTOCOL,
+  type DeviceButtonNotification,
+  type DevicePlaybackState,
+  type PlaybackMode,
+} from './config/protocol';
 import {usePWAInstall} from './hooks/usePWAInstall';
 import {usePWAUpdate} from './hooks/usePWAUpdate';
 import i18n from './i18n';
 import {BrailleScreen} from './screens/BrailleScreen';
+import {CalibrationScreen} from './screens/CalibrationScreen';
 import {HistoryScreen} from './screens/HistoryScreen';
 import {HomeScreen} from './screens/HomeScreen';
 import {LanguageScreen} from './screens/LanguageScreen';
@@ -49,32 +56,69 @@ import {
 } from './services/speechService';
 import {parseVoiceCommand} from './services/voiceCommandParser';
 import {
+  DEFAULT_CALIBRATION_ANGLES,
   DEFAULT_SETTINGS,
   type AppSettings,
   type BleStatus,
+  type CalibrationAngles,
   type HistoryEntry,
   type LanguageCode,
   type ScreenId,
-  type StepUnit,
 } from './types/app';
 import {countWords} from './utils/text';
 
 const SETTINGS_STORAGE_KEY = 'sparsha_settings_v1';
+const CALIBRATION_STORAGE_KEY = 'sparsha_calibration_v1';
 const LANGUAGE_CHOSEN_KEY = 'sparsha_language_chosen_v1';
 const PERMISSION_EXPLAINED_KEY = 'sparsha_permissions_explained_v1';
+
+function clampSpeedMs(value: number | undefined): number {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return BLE_PROTOCOL.DEFAULT_SPEED_MS;
+  }
+  return Math.max(
+    BLE_PROTOCOL.MIN_SPEED_MS,
+    Math.min(BLE_PROTOCOL.MAX_SPEED_MS, Math.round(value)),
+  );
+}
 
 function loadSavedSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const playbackMode: PlaybackMode =
+      parsed.playbackMode === 'manual' ? 'manual' : 'auto';
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
       language: normalizeLanguageCode(parsed.language),
+      charSpeedMs: clampSpeedMs(parsed.charSpeedMs),
+      playbackMode,
     };
   } catch {
     return DEFAULT_SETTINGS;
+  }
+}
+
+function loadSavedCalibration(): CalibrationAngles {
+  try {
+    const raw = localStorage.getItem(CALIBRATION_STORAGE_KEY);
+    if (!raw) return DEFAULT_CALIBRATION_ANGLES;
+    const parsed = JSON.parse(raw) as Partial<CalibrationAngles>;
+    const merged: CalibrationAngles = {...DEFAULT_CALIBRATION_ANGLES};
+    for (const dot of [1, 2, 3, 4, 5, 6] as const) {
+      const cfg = parsed[dot];
+      if (cfg && typeof cfg.up === 'number' && typeof cfg.down === 'number') {
+        merged[dot] = {
+          up: Math.max(0, Math.min(180, Math.round(cfg.up))),
+          down: Math.max(0, Math.min(180, Math.round(cfg.down))),
+        };
+      }
+    }
+    return merged;
+  } catch {
+    return DEFAULT_CALIBRATION_ANGLES;
   }
 }
 
@@ -93,6 +137,11 @@ export default function App() {
   const {t} = useTranslation();
 
   const [settings, setSettings] = useState<AppSettings>(loadSavedSettings);
+  const [calibrationAngles, setCalibrationAngles] =
+    useState<CalibrationAngles>(loadSavedCalibration);
+  const [activeCalibrationDot, setActiveCalibrationDot] = useState<
+    1 | 2 | 3 | 4 | 5 | 6 | null
+  >(null);
   const [screen, setScreen] = useState<ScreenId>('home');
   const [, setScreenHistory] = useState<ScreenId[]>([]);
   const [activeText, setActiveText] = useState<string>('');
@@ -109,14 +158,17 @@ export default function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
 
-  // Bluetooth & Playback state
+  // Bluetooth & Single-Cell ESP32 Playback state
   const [bleStatus, setBleStatus] = useState<BleStatus>(bleManager.getStatus().status);
   const [deviceName, setDeviceName] = useState<string | null>(bleManager.getStatus().deviceName);
   const [sendingBulk, setSendingBulk] = useState(false);
   const [sendProgress, setSendProgress] = useState(0);
   const [activeCellIndex, setActiveCellIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [stepUnit, setStepUnit] = useState<StepUnit>('cell');
+  const [deviceState, setDeviceState] = useState<DevicePlaybackState>('idle');
+  const [deviceTotal, setDeviceTotal] = useState<number | null>(null);
+  const [lastDeviceButton, setLastDeviceButton] =
+    useState<DeviceButtonNotification | null>(null);
 
   // Permission pre-explanation dialog state
   const [permFlags, setPermFlags] = useState(loadPermissionFlags);
@@ -135,7 +187,9 @@ export default function App() {
   const historyRef = useRef(historyItems);
   const activeCellRef = useRef(activeCellIndex);
   const bleStatusRef = useRef(bleStatus);
-  const stepUnitRef = useRef(stepUnit);
+  const isPlayingRef = useRef(isPlaying);
+  const hasSentBufferRef = useRef(false);
+  const lastNotifiedIndexRef = useRef<number>(-1);
   const playbackTimerRef = useRef<number | null>(null);
   const welcomedRef = useRef(false);
   const updateAnnouncedRef = useRef(false);
@@ -147,7 +201,7 @@ export default function App() {
   historyRef.current = historyItems;
   activeCellRef.current = activeCellIndex;
   bleStatusRef.current = bleStatus;
-  stepUnitRef.current = stepUnit;
+  isPlayingRef.current = isPlaying;
 
   const speechSupported = useMemo(() => isSpeechRecognitionSupported(), []);
   const brailleResult = useMemo(
@@ -302,16 +356,60 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [speak]);
 
-  // Listen for Bluetooth status changes and unexpected disconnects
+  // Listen for Bluetooth status changes, ESP32 0x80/0x81 notifications, and unexpected disconnects
   useEffect(() => {
     bleManager.setListener({
       onStatusChange: (status, name) => {
         setBleStatus(status);
         setDeviceName(name);
+        if (status !== 'connected') {
+          setIsPlaying(false);
+          setDeviceState('idle');
+          setDeviceTotal(null);
+          hasSentBufferRef.current = false;
+        }
+      },
+      onDeviceStatus: (status) => {
+        setDeviceState(status.state);
+        setDeviceTotal(status.total > 0 ? status.total : null);
+        setIsPlaying(status.state === 'playing');
+
+        const cells = brailleCellsRef.current;
+        const clampedIdx =
+          cells.length > 0
+            ? Math.max(0, Math.min(status.currentIndex, cells.length - 1))
+            : status.currentIndex;
+        setActiveCellIndex(clampedIdx);
+
+        if (
+          status.currentIndex !== lastNotifiedIndexRef.current &&
+          status.state !== 'idle' &&
+          settingsRef.current.playbackSpeakAloud &&
+          cells[clampedIdx]
+        ) {
+          lastNotifiedIndexRef.current = status.currentIndex;
+          speakText(cells[clampedIdx].label, {
+            language: settingsRef.current.language,
+            rate: Math.min(1.5, settingsRef.current.speechRate + 0.1),
+            volume: settingsRef.current.speechVolume,
+            enabled: settingsRef.current.voiceEnabled,
+          });
+        } else if (status.state === 'idle') {
+          lastNotifiedIndexRef.current = -1;
+        }
+      },
+      onDeviceButton: (btn) => {
+        setLastDeviceButton(btn);
+        haptic('tap');
+        const tr = i18n.getFixedT(settingsRef.current.language);
+        speak(tr('deviceButtonPressed', {button: btn.button}));
       },
       onUnexpectedDisconnect: () => {
         haptic('error');
         setIsPlaying(false);
+        setDeviceState('idle');
+        setDeviceTotal(null);
+        hasSentBufferRef.current = false;
         speak(i18n.t('bleDisconnectedSpeech'), {assertive: true});
       },
     });
@@ -320,15 +418,18 @@ export default function App() {
     };
   }, [haptic, speak]);
 
-  // Keep active cell index within bounds
+  // Reset buffer-sent flag whenever text or Braille language changes
   useEffect(() => {
+    hasSentBufferRef.current = false;
+    lastNotifiedIndexRef.current = -1;
+    setDeviceTotal(null);
     setActiveCellIndex((prev) =>
       brailleCells.length === 0 ? 0 : Math.min(prev, brailleCells.length - 1),
     );
     if (brailleCells.length === 0) {
       setIsPlaying(false);
     }
-  }, [brailleCells.length]);
+  }, [activeText, brailleCells.length, settings.language]);
 
   const changeLanguage = useCallback(
     (targetCode: LanguageCode) => {
@@ -498,6 +599,8 @@ export default function App() {
     const result = await bleManager.connect();
     if (result.ok) {
       haptic('success');
+      void bleManager.setSpeed(settingsRef.current.charSpeedMs);
+      void bleManager.setMode(settingsRef.current.playbackMode);
       speak(tr('bleConnectedSpeech'));
     } else if (result.error === 'unsupported') {
       haptic('error');
@@ -511,11 +614,49 @@ export default function App() {
   const handleDisconnectBle = useCallback(() => {
     bleManager.disconnect();
     setIsPlaying(false);
+    setDeviceState('idle');
+    setDeviceTotal(null);
+    hasSentBufferRef.current = false;
     haptic('tap');
     speak(i18n.t('bleDisconnectedSpeech'));
   }, [haptic, speak]);
 
-  const handleSendAllToBraille = useCallback(async () => {
+  const sendCellsPayloadToDevice = useCallback(
+    async (payload: Uint8Array, speakConfirmation: boolean) => {
+      const tr = i18n.getFixedT(settingsRef.current.language);
+      setSendingBulk(true);
+      setSendProgress(0);
+      const res = await bleManager.sendTextAndPlay(
+        payload,
+        settingsRef.current.charSpeedMs,
+        settingsRef.current.playbackMode,
+        (sent, total) => {
+          setSendProgress(Math.round((sent / Math.max(1, total)) * 100));
+        },
+      );
+      setSendingBulk(false);
+
+      if (res.ok) {
+        hasSentBufferRef.current = true;
+        lastNotifiedIndexRef.current = -1;
+        setActiveCellIndex(0);
+        setDeviceTotal(payload.length);
+        setDeviceState('playing');
+        setIsPlaying(true);
+        haptic('success');
+        if (speakConfirmation) {
+          speak(tr('sentCellsCount', {cells: res.sent}));
+        }
+      } else {
+        haptic('error');
+        speak(tr('bleOffError'), {assertive: true});
+      }
+    },
+    [haptic, speak],
+  );
+
+  // Send flow: convert text to cells -> CLEAR_BUFFER -> chunked APPEND_CELLS -> SET_SPEED/MODE -> PLAY
+  const handleSendAndPlay = useCallback(async () => {
     const tr = i18n.getFixedT(settingsRef.current.language);
     const currentText = textRef.current.trim();
     const cells = brailleCellsRef.current;
@@ -540,25 +681,21 @@ export default function App() {
       return;
     }
 
-    setSendingBulk(true);
-    setSendProgress(0);
     const payload = cellsToByteArray(cells);
-    const res = await bleManager.sendBytes(payload, (sent, total) => {
-      setSendProgress(Math.round((sent / Math.max(1, total)) * 100));
+    await sendCellsPayloadToDevice(payload, true);
+  }, [haptic, persistText, sendCellsPayloadToDevice, speak]);
+
+  const speakCellLabel = useCallback((label: string) => {
+    speakText(label, {
+      language: settingsRef.current.language,
+      rate: Math.min(1.5, settingsRef.current.speechRate + 0.1),
+      volume: settingsRef.current.speechVolume,
+      enabled: settingsRef.current.voiceEnabled,
     });
-    setSendingBulk(false);
+  }, []);
 
-    if (res.ok) {
-      haptic('success');
-      speak(tr('sentCellsCount', {cells: res.sent}));
-    } else {
-      haptic('error');
-      speak(tr('bleOffError'), {assertive: true});
-    }
-  }, [haptic, persistText, speak]);
-
-  const outputCellAt = useCallback(
-    (index: number, speakCell: boolean) => {
+  const handleSelectCell = useCallback(
+    (index: number) => {
       const cells = brailleCellsRef.current;
       if (cells.length === 0) return;
       const clamped = Math.max(0, Math.min(index, cells.length - 1));
@@ -566,29 +703,19 @@ export default function App() {
       const cell = cells[clamped];
 
       if (bleStatusRef.current === 'connected') {
-        void bleManager.sendSingleCell(cell.byte);
+        void bleManager.showCell(cell.byte);
+      } else {
+        setIsPlaying(false);
       }
       haptic('cell');
-
-      if (speakCell) {
-        const spokenLabel =
-          stepUnitRef.current === 'word' && cell.wordText.trim()
-            ? cell.wordText
-            : cell.label;
-        speakText(spokenLabel, {
-          language: settingsRef.current.language,
-          rate: Math.min(1.5, settingsRef.current.speechRate + 0.1),
-          volume: settingsRef.current.speechVolume,
-          enabled: settingsRef.current.voiceEnabled,
-        });
-      }
+      speakCellLabel(cell.label);
     },
-    [haptic],
+    [haptic, speakCellLabel],
   );
 
-  // Playback loop sending 1-byte cells at settings.playbackSpeed
+  // Offline / disconnected preview loop ONLY. When connected, ESP32 drives all playback timing.
   useEffect(() => {
-    if (!isPlaying) {
+    if (!isPlaying || bleStatus === 'connected' || settings.playbackMode !== 'auto') {
       if (playbackTimerRef.current !== null) {
         window.clearInterval(playbackTimerRef.current);
         playbackTimerRef.current = null;
@@ -602,10 +729,12 @@ export default function App() {
       return;
     }
 
-    outputCellAt(activeCellRef.current, settingsRef.current.playbackSpeakAloud);
+    const currentCell = cells[activeCellRef.current];
+    if (currentCell && settingsRef.current.playbackSpeakAloud) {
+      speakCellLabel(currentCell.label);
+    }
 
-    const intervalMs = Math.max(250, Math.round(1000 / Math.max(0.3, settings.playbackSpeed)));
-
+    const intervalMs = clampSpeedMs(settings.charSpeedMs);
     playbackTimerRef.current = window.setInterval(() => {
       const list = brailleCellsRef.current;
       const nextIdx = activeCellRef.current + 1;
@@ -615,7 +744,11 @@ export default function App() {
         speak(i18n.t('playbackFinished'));
         return;
       }
-      outputCellAt(nextIdx, settingsRef.current.playbackSpeakAloud);
+      setActiveCellIndex(nextIdx);
+      haptic('cell');
+      if (settingsRef.current.playbackSpeakAloud && list[nextIdx]) {
+        speakCellLabel(list[nextIdx].label);
+      }
     }, intervalMs);
 
     return () => {
@@ -624,54 +757,236 @@ export default function App() {
         playbackTimerRef.current = null;
       }
     };
-  }, [haptic, isPlaying, outputCellAt, settings.playbackSpeed, speak]);
+  }, [bleStatus, haptic, isPlaying, settings.charSpeedMs, settings.playbackMode, speak, speakCellLabel]);
 
-  const handlePlayPause = useCallback(() => {
+  const handlePlay = useCallback(() => {
+    const tr = i18n.getFixedT(settingsRef.current.language);
     if (brailleCellsRef.current.length === 0) {
       haptic('error');
-      speak(i18n.t('noTextForBraille'));
+      speak(tr('noTextForBraille'));
       return;
     }
-    setIsPlaying((prev) => {
-      const next = !prev;
-      if (next && activeCellRef.current >= brailleCellsRef.current.length - 1) {
-        setActiveCellIndex(0);
+    if (bleStatusRef.current === 'connected') {
+      if (!hasSentBufferRef.current) {
+        void handleSendAndPlay();
+        return;
       }
+      void bleManager.play();
+      setIsPlaying(true);
+      setDeviceState('playing');
       haptic('tap');
-      if (!next) {
-        speak(i18n.t('pausedSpeech'));
-      }
-      return next;
-    });
-  }, [haptic, speak]);
-
-  const handleRepeat = useCallback(() => {
-    if (brailleCellsRef.current.length === 0) {
-      haptic('error');
-      speak(i18n.t('noTextForBraille'));
+      speak(tr('playingSpeech'));
       return;
     }
-    setActiveCellIndex(0);
+    if (activeCellRef.current >= brailleCellsRef.current.length - 1) {
+      setActiveCellIndex(0);
+    }
     setIsPlaying(true);
     haptic('tap');
+  }, [handleSendAndPlay, haptic, speak]);
+
+  const handlePause = useCallback(() => {
+    const tr = i18n.getFixedT(settingsRef.current.language);
+    if (bleStatusRef.current === 'connected') {
+      void bleManager.pause();
+      setDeviceState('paused');
+    }
+    setIsPlaying(false);
+    haptic('tap');
+    speak(tr('pausedSpeech'));
+  }, [haptic, speak]);
+
+  const handlePlayPause = useCallback(() => {
+    if (isPlayingRef.current) {
+      handlePause();
+    } else {
+      handlePlay();
+    }
+  }, [handlePause, handlePlay]);
+
+  const handleRepeat = useCallback(() => {
+    const tr = i18n.getFixedT(settingsRef.current.language);
+    const cells = brailleCellsRef.current;
+    if (cells.length === 0) {
+      haptic('error');
+      speak(tr('noTextForBraille'));
+      return;
+    }
+    haptic('tap');
+    if (bleStatusRef.current === 'connected') {
+      void bleManager.repeatCurrent();
+      speak(tr('repeatCurrentSpeech'));
+      return;
+    }
+    const cell = cells[activeCellRef.current];
+    if (cell) {
+      speakCellLabel(cell.label);
+    }
+  }, [haptic, speak, speakCellLabel]);
+
+  const handleStopReset = useCallback(() => {
+    const tr = i18n.getFixedT(settingsRef.current.language);
+    if (bleStatusRef.current === 'connected') {
+      void bleManager.stopAndReset();
+    }
+    setIsPlaying(false);
+    setDeviceState('idle');
+    setActiveCellIndex(0);
+    lastNotifiedIndexRef.current = -1;
+    haptic('tap');
+    speak(tr('stoppedResetSpeech'));
   }, [haptic, speak]);
 
   const handleStep = useCallback(
     (direction: 'next' | 'previous') => {
       const cells = brailleCellsRef.current;
       if (cells.length === 0) return;
-      setIsPlaying(false);
 
-      const nextIndex =
-        stepUnitRef.current === 'word'
-          ? findWordBoundaryIndex(cells, activeCellRef.current, direction)
-          : direction === 'next'
+      if (bleStatusRef.current === 'connected') {
+        if (direction === 'next') {
+          void bleManager.next();
+        } else {
+          void bleManager.prev();
+        }
+        haptic('cell');
+        const nextIdx =
+          direction === 'next'
             ? Math.min(cells.length - 1, activeCellRef.current + 1)
             : Math.max(0, activeCellRef.current - 1);
+        setActiveCellIndex(nextIdx);
+        return;
+      }
 
-      outputCellAt(nextIndex, true);
+      setIsPlaying(false);
+      const nextIndex =
+        direction === 'next'
+          ? Math.min(cells.length - 1, activeCellRef.current + 1)
+          : Math.max(0, activeCellRef.current - 1);
+      setActiveCellIndex(nextIndex);
+      haptic('cell');
+      if (cells[nextIndex]) {
+        speakCellLabel(cells[nextIndex].label);
+      }
     },
-    [outputCellAt],
+    [haptic, speakCellLabel],
+  );
+
+  const handleChangeSpeedMs = useCallback(
+    (ms: number, announce = false) => {
+      const clamped = clampSpeedMs(ms);
+      setSettings((prev) => ({...prev, charSpeedMs: clamped}));
+      if (bleStatusRef.current === 'connected') {
+        void bleManager.setSpeed(clamped);
+      }
+      if (announce) {
+        haptic('tap');
+        const tr = i18n.getFixedT(settingsRef.current.language);
+        speak(tr('speedChangedMs', {ms: clamped}));
+      }
+    },
+    [haptic, speak],
+  );
+
+  const handleChangeMode = useCallback(
+    (mode: PlaybackMode) => {
+      setSettings((prev) => ({...prev, playbackMode: mode}));
+      if (bleStatusRef.current === 'connected') {
+        void bleManager.setMode(mode);
+      }
+      if (mode === 'manual' && bleStatusRef.current !== 'connected') {
+        setIsPlaying(false);
+      }
+      haptic('tap');
+      const tr = i18n.getFixedT(settingsRef.current.language);
+      speak(mode === 'auto' ? tr('autoModeSpeech') : tr('manualModeSpeech'));
+    },
+    [haptic, speak],
+  );
+
+  // Demo mode: built-in sample text and A to Z sequence
+  const handleRunDemo = useCallback(
+    (kind: 'sample' | 'az') => {
+      const demoText = kind === 'az' ? DEMO_AZ_SEQUENCE : DEMO_SAMPLE_TEXT;
+      const computed = convertTextToBraille(demoText, settingsRef.current.language);
+      const tr = i18n.getFixedT(settingsRef.current.language);
+
+      setActiveText(demoText);
+      setActiveCellIndex(0);
+      hasSentBufferRef.current = false;
+      lastNotifiedIndexRef.current = -1;
+
+      const announcement =
+        kind === 'az'
+          ? tr('demoAZLoadedSpeech', {cells: computed.cells.length})
+          : tr('demoLoadedSpeech', {cells: computed.cells.length});
+
+      navigateTo('braille', announcement);
+
+      if (bleStatusRef.current === 'connected' && computed.cells.length > 0) {
+        const payload = cellsToByteArray(computed.cells);
+        void sendCellsPayloadToDevice(payload, false);
+      }
+    },
+    [navigateTo, sendCellsPayloadToDevice],
+  );
+
+  // Calibration screen actions (0x40 TEST_DOT, 0x41 SHOW_CELL, 0x42 SET_ANGLES)
+  const handleTestDot = useCallback(
+    (dot: 1 | 2 | 3 | 4 | 5 | 6) => {
+      setActiveCalibrationDot(dot);
+      if (bleStatusRef.current === 'connected') {
+        void bleManager.testDot(dot);
+      }
+      haptic('tap');
+      const tr = i18n.getFixedT(settingsRef.current.language);
+      speak(tr('testingDotSpeech', {dot}));
+    },
+    [haptic, speak],
+  );
+
+  const handleRaiseAll = useCallback(() => {
+    if (bleStatusRef.current === 'connected') {
+      void bleManager.showCell(BLE_PROTOCOL.CELL_ALL_RAISED);
+    }
+    haptic('success');
+    const tr = i18n.getFixedT(settingsRef.current.language);
+    speak(tr('raiseAllSpeech'));
+  }, [haptic, speak]);
+
+  const handleLowerAll = useCallback(() => {
+    if (bleStatusRef.current === 'connected') {
+      void bleManager.showCell(BLE_PROTOCOL.CELL_EMPTY);
+      void bleManager.stopAndReset();
+    }
+    haptic('tap');
+    const tr = i18n.getFixedT(settingsRef.current.language);
+    speak(tr('lowerAllSpeech'));
+  }, [haptic, speak]);
+
+  const handleSaveAngles = useCallback(
+    (dot: 1 | 2 | 3 | 4 | 5 | 6, up: number, down: number) => {
+      const clampedUp = Math.max(0, Math.min(180, Math.round(up)));
+      const clampedDown = Math.max(0, Math.min(180, Math.round(down)));
+      setCalibrationAngles((prev) => {
+        const next: CalibrationAngles = {
+          ...prev,
+          [dot]: {up: clampedUp, down: clampedDown},
+        };
+        try {
+          localStorage.setItem(CALIBRATION_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+      if (bleStatusRef.current === 'connected') {
+        void bleManager.setAngles(dot, clampedUp, clampedDown);
+      }
+      haptic('success');
+      const tr = i18n.getFixedT(settingsRef.current.language);
+      speak(tr('anglesSavedSpeech', {dot, up: clampedUp, down: clampedDown}));
+    },
+    [haptic, speak],
   );
 
   const handleInstallApp = useCallback(async () => {
@@ -905,23 +1220,16 @@ export default function App() {
           if (screenRef.current !== 'braille') {
             navigateTo('braille');
           }
-          void handleSendAllToBraille();
+          void handleSendAndPlay();
           return;
         case 'PLAY':
           if (screenRef.current !== 'braille') {
             navigateTo('braille');
           }
-          if (brailleCellsRef.current.length === 0) {
-            speak(tr('noTextForBraille'));
-          } else {
-            setIsPlaying(true);
-            haptic('tap');
-          }
+          handlePlay();
           return;
         case 'PAUSE':
-          setIsPlaying(false);
-          haptic('tap');
-          speak(tr('pausedSpeech'));
+          handlePause();
           return;
         case 'REPEAT':
           handleRepeat();
@@ -932,28 +1240,41 @@ export default function App() {
         case 'PREVIOUS':
           handleStep('previous');
           return;
-        case 'FASTER': {
-          const nextSpeed = Math.min(
-            3.0,
-            Number((settingsRef.current.playbackSpeed + 0.3).toFixed(1)),
-          );
-          updateSettings(
-            {playbackSpeed: nextSpeed},
-            tr('speedChanged', {speed: nextSpeed}),
-          );
+        case 'FASTER':
+          handleChangeSpeedMs(settingsRef.current.charSpeedMs - 200, true);
           return;
-        }
-        case 'SLOWER': {
-          const nextSpeed = Math.max(
-            0.3,
-            Number((settingsRef.current.playbackSpeed - 0.3).toFixed(1)),
-          );
-          updateSettings(
-            {playbackSpeed: nextSpeed},
-            tr('speedChanged', {speed: nextSpeed}),
-          );
+        case 'SLOWER':
+          handleChangeSpeedMs(settingsRef.current.charSpeedMs + 200, true);
           return;
-        }
+        case 'AUTO_MODE':
+          handleChangeMode('auto');
+          return;
+        case 'MANUAL_MODE':
+          handleChangeMode('manual');
+          return;
+        case 'CALIBRATE':
+          navigateTo('calibrate');
+          return;
+        case 'DEMO':
+          handleRunDemo('sample');
+          return;
+        case 'DEMO_AZ':
+          handleRunDemo('az');
+          return;
+        case 'TEST_DOT':
+          if (cmd.dotNumber) {
+            if (screenRef.current !== 'calibrate') {
+              navigateTo('calibrate');
+            }
+            handleTestDot(cmd.dotNumber);
+          }
+          return;
+        case 'RAISE_ALL':
+          handleRaiseAll();
+          return;
+        case 'LOWER_ALL':
+          handleLowerAll();
+          return;
         case 'HISTORY':
           navigateTo('history');
           return;
@@ -985,7 +1306,11 @@ export default function App() {
           return;
         case 'STOP':
           stopSpeaking();
-          setIsPlaying(false);
+          if (screenRef.current === 'braille' || bleStatusRef.current === 'connected') {
+            handleStopReset();
+          } else {
+            setIsPlaying(false);
+          }
           if (isDictatingRef.current) {
             recognizerRef.current?.stop();
             setIsDictating(false);
@@ -1047,15 +1372,24 @@ export default function App() {
     },
     [
       changeLanguage,
+      handleChangeMode,
+      handleChangeSpeedMs,
       handleClearText,
       handleConnectBle,
       handleDisconnectBle,
       handleInstallApp,
+      handleLowerAll,
       handlePaste,
+      handlePause,
+      handlePlay,
+      handleRaiseAll,
       handleReadText,
       handleRepeat,
-      handleSendAllToBraille,
+      handleRunDemo,
+      handleSendAndPlay,
       handleStep,
+      handleStopReset,
+      handleTestDot,
       handleToggleAutoDetect,
       haptic,
       navigateBack,
@@ -1231,6 +1565,7 @@ export default function App() {
     scan: t('scanTitle'),
     type: t('typeTitle'),
     braille: t('brailleTitle'),
+    calibrate: t('calibrateTitle'),
     history: t('historyTitle'),
     settings: t('settingsTitle'),
     language: t('languageScreenTitle'),
@@ -1421,31 +1756,28 @@ export default function App() {
             brailleTableName={brailleResult.tableName}
             usedBrailleFallback={brailleResult.usedFallback}
             activeIndex={activeCellIndex}
+            deviceTotal={deviceTotal}
+            deviceState={deviceState}
+            lastDeviceButton={lastDeviceButton}
             bleStatus={bleStatus}
             deviceName={deviceName}
             sendingBulk={sendingBulk}
             sendProgress={sendProgress}
             isPlaying={isPlaying}
-            stepUnit={stepUnit}
-            playbackSpeed={settings.playbackSpeed}
+            charSpeedMs={settings.charSpeedMs}
+            playbackMode={settings.playbackMode}
             playbackSpeakAloud={settings.playbackSpeakAloud}
             onConnect={() => void handleConnectBle()}
             onDisconnect={handleDisconnectBle}
-            onSendAll={() => void handleSendAllToBraille()}
-            onSelectCell={(idx) => {
-              setIsPlaying(false);
-              outputCellAt(idx, true);
-            }}
+            onSendAndPlay={() => void handleSendAndPlay()}
+            onSelectCell={handleSelectCell}
             onPlayPause={handlePlayPause}
             onRepeat={handleRepeat}
+            onStopReset={handleStopReset}
             onPrev={() => handleStep('previous')}
             onNext={() => handleStep('next')}
-            onChangeStepUnit={(unit) => {
-              setStepUnit(unit);
-              haptic('tap');
-              speak(t('stepUnitChanged', {unit}));
-            }}
-            onChangeSpeed={(speed) => updateSettings({playbackSpeed: speed})}
+            onChangeMode={handleChangeMode}
+            onChangeSpeedMs={(ms) => handleChangeSpeedMs(ms, false)}
             onToggleSpeakAloud={() =>
               updateSettings(
                 {playbackSpeakAloud: !settings.playbackSpeakAloud},
@@ -1454,8 +1786,25 @@ export default function App() {
                   : t('spokenPlaybackOff'),
               )
             }
+            onRunSampleDemo={() => handleRunDemo('sample')}
+            onRunAZDemo={() => handleRunDemo('az')}
+            onOpenCalibration={() => navigateTo('calibrate')}
             onSwitchToEnglish={() => changeLanguage(DEFAULT_LANGUAGE_CODE)}
             onGoToType={() => navigateTo('type')}
+          />
+        )}
+
+        {screen === 'calibrate' && (
+          <CalibrationScreen
+            bleStatus={bleStatus}
+            deviceName={deviceName}
+            angles={calibrationAngles}
+            activeDot={activeCalibrationDot}
+            onConnect={() => void handleConnectBle()}
+            onTestDot={handleTestDot}
+            onRaiseAll={handleRaiseAll}
+            onLowerAll={handleLowerAll}
+            onSaveAngles={handleSaveAngles}
           />
         )}
 
@@ -1492,6 +1841,7 @@ export default function App() {
             checkingUpdate={checkingUpdate}
             updateStatus={updateStatus}
             onOpenLanguageScreen={() => navigateTo('language')}
+            onOpenCalibration={() => navigateTo('calibrate')}
             onUpdateSettings={updateSettings}
             onInstallApp={() => void handleInstallApp()}
             onCheckUpdates={() => void handleCheckUpdates()}

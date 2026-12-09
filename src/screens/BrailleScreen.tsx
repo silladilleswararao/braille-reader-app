@@ -2,18 +2,27 @@ import React from 'react';
 import {
   Bluetooth,
   BluetoothOff,
+  BookOpen,
   Pause,
   Play,
   RotateCcw,
   Send,
   SkipBack,
   SkipForward,
+  Sliders,
+  Square,
   Volume2,
 } from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {BrailleDotGrid} from '../components/BrailleDotGrid';
 import {getLanguageConfig} from '../config/languages';
-import type {BleStatus, BrailleCell, LanguageCode, StepUnit} from '../types/app';
+import {
+  BLE_PROTOCOL,
+  type DeviceButtonNotification,
+  type DevicePlaybackState,
+  type PlaybackMode,
+} from '../config/protocol';
+import type {BleStatus, BrailleCell, LanguageCode} from '../types/app';
 
 interface BrailleScreenProps {
   language: LanguageCode;
@@ -22,25 +31,32 @@ interface BrailleScreenProps {
   brailleTableName: string;
   usedBrailleFallback: boolean;
   activeIndex: number;
+  deviceTotal: number | null;
+  deviceState: DevicePlaybackState;
+  lastDeviceButton: DeviceButtonNotification | null;
   bleStatus: BleStatus;
   deviceName: string | null;
   sendingBulk: boolean;
   sendProgress: number;
   isPlaying: boolean;
-  stepUnit: StepUnit;
-  playbackSpeed: number;
+  charSpeedMs: number;
+  playbackMode: PlaybackMode;
   playbackSpeakAloud: boolean;
   onConnect: () => void;
   onDisconnect: () => void;
-  onSendAll: () => void;
+  onSendAndPlay: () => void;
   onSelectCell: (index: number) => void;
   onPlayPause: () => void;
   onRepeat: () => void;
+  onStopReset: () => void;
   onPrev: () => void;
   onNext: () => void;
-  onChangeStepUnit: (unit: StepUnit) => void;
-  onChangeSpeed: (speed: number) => void;
+  onChangeMode: (mode: PlaybackMode) => void;
+  onChangeSpeedMs: (ms: number) => void;
   onToggleSpeakAloud: () => void;
+  onRunSampleDemo: () => void;
+  onRunAZDemo: () => void;
+  onOpenCalibration: () => void;
   onSwitchToEnglish: () => void;
   onGoToType: () => void;
 }
@@ -52,25 +68,32 @@ export const BrailleScreen: React.FC<BrailleScreenProps> = ({
   brailleTableName,
   usedBrailleFallback,
   activeIndex,
+  deviceTotal,
+  deviceState,
+  lastDeviceButton,
   bleStatus,
   deviceName,
   sendingBulk,
   sendProgress,
   isPlaying,
-  stepUnit,
-  playbackSpeed,
+  charSpeedMs,
+  playbackMode,
   playbackSpeakAloud,
   onConnect,
   onDisconnect,
-  onSendAll,
+  onSendAndPlay,
   onSelectCell,
   onPlayPause,
   onRepeat,
+  onStopReset,
   onPrev,
   onNext,
-  onChangeStepUnit,
-  onChangeSpeed,
+  onChangeMode,
+  onChangeSpeedMs,
   onToggleSpeakAloud,
+  onRunSampleDemo,
+  onRunAZDemo,
+  onOpenCalibration,
   onSwitchToEnglish,
   onGoToType,
 }) => {
@@ -107,7 +130,20 @@ export const BrailleScreen: React.FC<BrailleScreenProps> = ({
         </section>
       )}
 
-      {/* Bluetooth Connection Card */}
+      {/* Hardware Button Press Feed from ESP32 (0x81 notification) */}
+      {lastDeviceButton && (
+        <section
+          role="status"
+          aria-live="polite"
+          className="rounded-2xl border-2 border-[var(--accent-bg)] bg-[var(--bg-surface)] px-5 py-3.5"
+        >
+          <p className="text-base font-bold text-[var(--text-primary)]">
+            {t('deviceButtonPressed', {button: lastDeviceButton.button})}
+          </p>
+        </section>
+      )}
+
+      {/* Bluetooth Connection & Send-to-Device Card */}
       <section
         aria-label={t('espDeviceHeading')}
         className="rounded-2xl border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4"
@@ -164,7 +200,7 @@ export const BrailleScreen: React.FC<BrailleScreenProps> = ({
 
           <button
             type="button"
-            onClick={onSendAll}
+            onClick={onSendAndPlay}
             disabled={sendingBulk || cells.length === 0}
             className="flex min-h-[68px] items-center justify-center gap-3 rounded-xl border-2 border-[var(--accent-bg)] bg-[var(--bg-canvas)] px-5 py-4 text-lg font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
           >
@@ -184,34 +220,35 @@ export const BrailleScreen: React.FC<BrailleScreenProps> = ({
           <p className="text-lg font-semibold text-[var(--text-primary)]">
             {t('noTextForBraille')}
           </p>
-          <button
-            type="button"
-            onClick={onGoToType}
-            className="min-h-[64px] rounded-xl bg-[var(--accent-bg)] px-6 py-4 text-lg font-bold text-[var(--accent-fg)] hover:bg-[var(--accent-bg-hover)]"
-          >
-            {t('typeBtn')}
-          </button>
+          <div className="flex flex-col gap-3 sm:flex-row sm:justify-center">
+            <button
+              type="button"
+              onClick={onGoToType}
+              className="min-h-[64px] rounded-xl bg-[var(--accent-bg)] px-6 py-4 text-lg font-bold text-[var(--accent-fg)] hover:bg-[var(--accent-bg-hover)]"
+            >
+              {t('typeBtn')}
+            </button>
+            <button
+              type="button"
+              onClick={onRunSampleDemo}
+              className="min-h-[64px] rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-6 py-4 text-lg font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+            >
+              {t('demoSampleBtn')}
+            </button>
+          </div>
         </section>
       ) : (
         <>
-          <section
-            aria-label={t('currentTextLabel')}
-            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
-          >
-            <p className="text-sm font-semibold text-[var(--text-secondary)]">
-              {t('currentTextLabel')}
-            </p>
-            <p className="mt-1 text-lg font-medium text-[var(--text-primary)] break-words">
-              {text}
-            </p>
-          </section>
-
+          {/* Large Single-Cell 6-Dot Visual & Character X of Y Status */}
           <BrailleDotGrid
             cells={cells}
             activeIndex={activeIndex}
+            deviceTotal={deviceTotal}
+            deviceState={bleStatus === 'connected' ? deviceState : undefined}
             onSelectCell={onSelectCell}
           />
 
+          {/* Huge Playback Controls */}
           <section
             aria-label={t('playbackTitle')}
             className="rounded-2xl border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-5"
@@ -221,47 +258,64 @@ export const BrailleScreen: React.FC<BrailleScreenProps> = ({
                 {t('playbackTitle')}
               </h2>
 
-              <div role="group" aria-label="Step navigation unit" className="flex gap-2">
+              {/* Auto / Manual mode switch */}
+              <div role="group" aria-label={t('playbackModeLabel')} className="flex gap-2">
                 <button
                   type="button"
-                  aria-pressed={stepUnit === 'cell'}
-                  onClick={() => onChangeStepUnit('cell')}
-                  className="min-h-[48px] rounded-xl border-2 px-4 py-2 text-sm font-bold transition-colors"
+                  aria-pressed={playbackMode === 'auto'}
+                  onClick={() => onChangeMode('auto')}
+                  className="min-h-[52px] rounded-xl border-2 px-5 py-2 text-base font-bold transition-colors"
                   style={{
                     backgroundColor:
-                      stepUnit === 'cell' ? 'var(--accent-bg)' : 'var(--bg-canvas)',
+                      playbackMode === 'auto' ? 'var(--accent-bg)' : 'var(--bg-canvas)',
                     color:
-                      stepUnit === 'cell' ? 'var(--accent-fg)' : 'var(--text-primary)',
+                      playbackMode === 'auto' ? 'var(--accent-fg)' : 'var(--text-primary)',
                     borderColor:
-                      stepUnit === 'cell' ? 'var(--accent-bg)' : 'var(--border-subtle)',
+                      playbackMode === 'auto' ? 'var(--accent-bg)' : 'var(--border-strong)',
                   }}
                 >
-                  {t('stepCell')}
+                  {t('autoModeBtn')}
                 </button>
                 <button
                   type="button"
-                  aria-pressed={stepUnit === 'word'}
-                  onClick={() => onChangeStepUnit('word')}
-                  className="min-h-[48px] rounded-xl border-2 px-4 py-2 text-sm font-bold transition-colors"
+                  aria-pressed={playbackMode === 'manual'}
+                  onClick={() => onChangeMode('manual')}
+                  className="min-h-[52px] rounded-xl border-2 px-5 py-2 text-base font-bold transition-colors"
                   style={{
                     backgroundColor:
-                      stepUnit === 'word' ? 'var(--accent-bg)' : 'var(--bg-canvas)',
+                      playbackMode === 'manual' ? 'var(--accent-bg)' : 'var(--bg-canvas)',
                     color:
-                      stepUnit === 'word' ? 'var(--accent-fg)' : 'var(--text-primary)',
+                      playbackMode === 'manual' ? 'var(--accent-fg)' : 'var(--text-primary)',
                     borderColor:
-                      stepUnit === 'word' ? 'var(--accent-bg)' : 'var(--border-subtle)',
+                      playbackMode === 'manual' ? 'var(--accent-bg)' : 'var(--border-strong)',
                   }}
                 >
-                  {t('stepWord')}
+                  {t('manualModeBtn')}
                 </button>
               </div>
             </div>
 
+            {/* Huge Play / Pause primary CTA */}
+            <button
+              type="button"
+              onClick={onPlayPause}
+              aria-pressed={isPlaying}
+              className="flex min-h-[84px] w-full items-center justify-center gap-4 rounded-2xl bg-[var(--accent-bg)] px-6 py-5 text-2xl font-extrabold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-bg-hover)]"
+            >
+              {isPlaying ? (
+                <Pause className="h-8 w-8 shrink-0" aria-hidden="true" />
+              ) : (
+                <Play className="h-8 w-8 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isPlaying ? t('pauseBtn') : t('playBtn')}</span>
+            </button>
+
+            {/* Huge Previous / Next / Repeat / Stop & Reset buttons */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <button
                 type="button"
                 onClick={onPrev}
-                className="flex min-h-[68px] items-center justify-center gap-2 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-base font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                className="flex min-h-[72px] items-center justify-center gap-2 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-lg font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
               >
                 <SkipBack className="h-6 w-6 shrink-0" aria-hidden="true" />
                 <span>{t('prevBtn')}</span>
@@ -269,22 +323,8 @@ export const BrailleScreen: React.FC<BrailleScreenProps> = ({
 
               <button
                 type="button"
-                onClick={onPlayPause}
-                aria-pressed={isPlaying}
-                className="flex min-h-[68px] items-center justify-center gap-2 rounded-xl bg-[var(--accent-bg)] px-4 py-3 text-lg font-extrabold text-[var(--accent-fg)] hover:bg-[var(--accent-bg-hover)]"
-              >
-                {isPlaying ? (
-                  <Pause className="h-6 w-6 shrink-0" aria-hidden="true" />
-                ) : (
-                  <Play className="h-6 w-6 shrink-0" aria-hidden="true" />
-                )}
-                <span>{isPlaying ? t('pauseBtn') : t('playBtn')}</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={onNext}
-                className="flex min-h-[68px] items-center justify-center gap-2 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-base font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                className="flex min-h-[72px] items-center justify-center gap-2 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-lg font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
               >
                 <SkipForward className="h-6 w-6 shrink-0" aria-hidden="true" />
                 <span>{t('nextBtn')}</span>
@@ -293,37 +333,48 @@ export const BrailleScreen: React.FC<BrailleScreenProps> = ({
               <button
                 type="button"
                 onClick={onRepeat}
-                className="flex min-h-[68px] items-center justify-center gap-2 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-base font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                className="flex min-h-[72px] items-center justify-center gap-2 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-lg font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
               >
                 <RotateCcw className="h-6 w-6 shrink-0" aria-hidden="true" />
                 <span>{t('repeatBtn')}</span>
               </button>
+
+              <button
+                type="button"
+                onClick={onStopReset}
+                className="flex min-h-[72px] items-center justify-center gap-2 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-lg font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+              >
+                <Square className="h-6 w-6 shrink-0" aria-hidden="true" />
+                <span>{t('stopResetBtn')}</span>
+              </button>
             </div>
 
+            {/* Speed slider: 300 ms to 3000 ms per character */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label
-                  htmlFor="playback-speed-slider"
+                  htmlFor="playback-speed-ms-slider"
                   className="text-base font-semibold text-[var(--text-primary)]"
                 >
                   {t('speedLabel')}
                 </label>
                 <span className="font-mono-tabular text-base font-bold text-[var(--accent-bg)]">
-                  {t('cellsPerSec', {speed: playbackSpeed.toFixed(1)})}
+                  {t('msPerChar', {ms: charSpeedMs})}
                 </span>
               </div>
               <input
-                id="playback-speed-slider"
+                id="playback-speed-ms-slider"
                 type="range"
-                min={0.3}
-                max={3.0}
-                step={0.1}
-                value={playbackSpeed}
-                onChange={(e) => onChangeSpeed(parseFloat(e.target.value))}
+                min={BLE_PROTOCOL.MIN_SPEED_MS}
+                max={BLE_PROTOCOL.MAX_SPEED_MS}
+                step={50}
+                value={charSpeedMs}
+                onChange={(e) => onChangeSpeedMs(parseInt(e.target.value, 10))}
                 className="h-10 w-full cursor-pointer accent-[var(--accent-bg)]"
               />
             </div>
 
+            {/* Speak character aloud toggle */}
             <button
               type="button"
               role="switch"
@@ -345,8 +396,60 @@ export const BrailleScreen: React.FC<BrailleScreenProps> = ({
               </span>
             </button>
           </section>
+
+          {/* Source text preview */}
+          <section
+            aria-label={t('currentTextLabel')}
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+          >
+            <p className="text-sm font-semibold text-[var(--text-secondary)]">
+              {t('currentTextLabel')}
+            </p>
+            <p className="mt-1 text-lg font-medium text-[var(--text-primary)] break-words">
+              {text}
+            </p>
+          </section>
         </>
       )}
+
+      {/* Demo Mode & Device Calibration */}
+      <section
+        aria-label={t('demoAndCalibrateHeading')}
+        className="rounded-2xl border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4"
+      >
+        <h2 className="text-xl font-bold text-[var(--text-primary)]">
+          {t('demoAndCalibrateHeading')}
+        </h2>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <button
+            type="button"
+            onClick={onRunSampleDemo}
+            className="flex min-h-[68px] items-center justify-center gap-2 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-base font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+          >
+            <BookOpen className="h-5 w-5 shrink-0 text-[var(--accent-bg)]" aria-hidden="true" />
+            <span>{t('demoSampleBtn')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRunAZDemo}
+            className="flex min-h-[68px] items-center justify-center gap-2 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-base font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+          >
+            <BookOpen className="h-5 w-5 shrink-0 text-[var(--accent-bg)]" aria-hidden="true" />
+            <span>{t('demoAZBtn')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenCalibration}
+            className="flex min-h-[68px] items-center justify-center gap-2 rounded-xl border-2 border-[var(--accent-bg)] bg-[var(--bg-canvas)] px-4 py-3 text-base font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+          >
+            <Sliders className="h-5 w-5 shrink-0 text-[var(--accent-bg)]" aria-hidden="true" />
+            <span>{t('calibrateBtn')}</span>
+          </button>
+        </div>
+      </section>
     </div>
   );
 };
